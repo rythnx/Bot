@@ -42,31 +42,37 @@ func extractDraftItem(msg *gotgbot.Message) (state.DraftItem, bool) {
 		return state.DraftItem{}, false
 	}
 
+	mgID := msg.MediaGroupId
+
 	switch {
 	case len(msg.Photo) > 0:
 		best := msg.Photo[len(msg.Photo)-1]
 		return state.DraftItem{
-			MessageType: "photo",
-			FileID:      best.FileId,
-			Caption:     msg.Caption,
+			MessageType:  "photo",
+			FileID:       best.FileId,
+			Caption:      msg.Caption,
+			MediaGroupID: mgID,
 		}, true
 	case msg.Video != nil:
 		return state.DraftItem{
-			MessageType: "video",
-			FileID:      msg.Video.FileId,
-			Caption:     msg.Caption,
+			MessageType:  "video",
+			FileID:       msg.Video.FileId,
+			Caption:      msg.Caption,
+			MediaGroupID: mgID,
 		}, true
 	case msg.Document != nil:
 		return state.DraftItem{
-			MessageType: "document",
-			FileID:      msg.Document.FileId,
-			Caption:     msg.Caption,
+			MessageType:  "document",
+			FileID:       msg.Document.FileId,
+			Caption:      msg.Caption,
+			MediaGroupID: mgID,
 		}, true
 	case msg.Audio != nil:
 		return state.DraftItem{
-			MessageType: "audio",
-			FileID:      msg.Audio.FileId,
-			Caption:     msg.Caption,
+			MessageType:  "audio",
+			FileID:       msg.Audio.FileId,
+			Caption:      msg.Caption,
+			MediaGroupID: mgID,
 		}, true
 	case msg.Voice != nil:
 		return state.DraftItem{
@@ -98,6 +104,111 @@ func extractDraftItem(msg *gotgbot.Message) (state.DraftItem, bool) {
 	default:
 		return state.DraftItem{}, false
 	}
+}
+
+func isValidCustomCode(code string) bool {
+	if len(code) < 3 || len(code) > 32 {
+		return false
+	}
+	for _, r := range code {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func mediaGroupKind(msgType string) string {
+	switch msgType {
+	case "photo", "video":
+		return "pv"
+	case "document":
+		return "doc"
+	case "audio":
+		return "audio"
+	default:
+		return ""
+	}
+}
+
+func toInputMedia(item db.LinkItem) (gotgbot.InputMedia, bool) {
+	switch item.MessageType {
+	case "photo":
+		return gotgbot.InputMediaPhoto{
+			Media:   gotgbot.InputFileByID(item.FileID),
+			Caption: item.Caption,
+		}, true
+	case "video":
+		return gotgbot.InputMediaVideo{
+			Media:   gotgbot.InputFileByID(item.FileID),
+			Caption: item.Caption,
+		}, true
+	case "document":
+		return gotgbot.InputMediaDocument{
+			Media:   gotgbot.InputFileByID(item.FileID),
+			Caption: item.Caption,
+		}, true
+	case "audio":
+		return gotgbot.InputMediaAudio{
+			Media:   gotgbot.InputFileByID(item.FileID),
+			Caption: item.Caption,
+		}, true
+	default:
+		return nil, false
+	}
+}
+
+func sendLinkItems(b *gotgbot.Bot, chatID int64, items []db.LinkItem, protect bool) ([]int64, error) {
+	sentIDs := make([]int64, 0, len(items))
+	var firstErr error
+
+	for i := 0; i < len(items); {
+		cur := items[i]
+		kind := mediaGroupKind(cur.MessageType)
+		if cur.MediaGroupID != "" && kind != "" {
+			j := i + 1
+			for j < len(items) && j-i < 10 &&
+				items[j].MediaGroupID == cur.MediaGroupID &&
+				mediaGroupKind(items[j].MessageType) == kind {
+				j++
+			}
+			if j-i >= 2 {
+				group := make([]gotgbot.InputMedia, 0, j-i)
+				for k := i; k < j; k++ {
+					if im, ok := toInputMedia(items[k]); ok {
+						group = append(group, im)
+					}
+				}
+				if len(group) >= 2 {
+					msgs, err := b.SendMediaGroup(chatID, group, &gotgbot.SendMediaGroupOpts{
+						ProtectContent: protect,
+					})
+					if err == nil {
+						for _, m := range msgs {
+							sentIDs = append(sentIDs, m.MessageId)
+						}
+						i = j
+						continue
+					}
+					if firstErr == nil {
+						firstErr = err
+					}
+				}
+			}
+		}
+
+		msgID, err := sendLinkItem(b, chatID, cur, protect)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+		} else {
+			sentIDs = append(sentIDs, msgID)
+		}
+		i++
+	}
+
+	return sentIDs, firstErr
 }
 
 func sendLinkItem(b *gotgbot.Bot, chatID int64, item db.LinkItem, protect bool) (int64, error) {

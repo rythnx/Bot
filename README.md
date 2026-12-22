@@ -24,15 +24,18 @@
   - Add or remove admins anytime inside the bot (`👥 Manage Admins`).
 - **Step-by-Step `🔗 Create Link` Wizard:**
   - Collect unlimited media/text items in exact order (`✅ Done` / `❌ Cancel` at every step).
+  - **Album Grouping (`sendMediaGroup`):** Automatically groups album photos/videos/documents/audio into clean Telegram albums (2–10 items) on delivery while preserving order for single items & text.
+  - Optional **Link Title** and **Custom Short Code** (`?start=your_code`) or auto-generated short code.
   - Toggle `protect_content` (`Yes` / `No`) to block forwarding, copying, and saving.
   - Custom auto-delete timer in minutes (`Yes` / `No` + positive integer).
+  - Optional **Max Unlocks Limit** and **Expiry Duration (hours)**.
   - Flexible Force-Join setup (`📢 Use Saved Channels`, `➕ Add New Channel`, or `⏭️ Skip (No Force-Join)`).
   - Generates a short deep-link: `https://t.me/<bot_username>?start=<code>`.
 - **Force-Join (Direct Join + Private Request-to-Join):**
   - Add channels via forwarded message, `@username`, `https://t.me/username`, or `-100... <invite_link>`.
   - **`🚪 Direct Join`:** Verifies membership via `getChatMember`.
   - **`📩 Request to Join`:** Tracks `chat_join_request` updates in SQLite so users only send a join request and tap **`✅ Verify / Joined`** to unlock.
-- **Full Link Management (`📂 Manage Links`):** Paginated list with opens/items/timer/restrict stats, URL copy, item preview, toggle restrict, edit auto-delete timer, edit force-join channels, enable/disable, and delete.
+- **Full Link Management (`📂 Manage Links`):** Paginated list with title/opens/items/timer/restrict stats, URL copy, item preview, **`➕ Add More Items`**, toggle restrict, edit auto-delete timer, edit max opens, edit expiry, edit force-join channels, enable/disable, and delete.
 - **Persistent Auto-Delete Scheduler:** Background 10-second ticker deletes expired messages from `scheduled_deletions` across restarts and handles `429 Retry-After`.
 - **Rate-Limited Broadcast (`📣 Broadcast`):** ~25 msg/sec worker pool with `429 Retry-After` backoff, automatic inactive/blocked user cleanup, and final delivery report.
 

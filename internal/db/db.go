@@ -78,8 +78,11 @@ CREATE TABLE IF NOT EXISTS join_requests (
 
 CREATE TABLE IF NOT EXISTS links (
 	code TEXT PRIMARY KEY,
+	title TEXT NOT NULL DEFAULT '',
 	protect_content INTEGER NOT NULL DEFAULT 0,
 	auto_delete_minutes INTEGER NOT NULL DEFAULT 0,
+	max_opens INTEGER NOT NULL DEFAULT 0,
+	expires_at DATETIME,
 	created_by INTEGER NOT NULL,
 	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 	is_active INTEGER NOT NULL DEFAULT 1,
@@ -93,7 +96,8 @@ CREATE TABLE IF NOT EXISTS link_items (
 	message_type TEXT NOT NULL,
 	file_id TEXT NOT NULL DEFAULT '',
 	text TEXT NOT NULL DEFAULT '',
-	caption TEXT NOT NULL DEFAULT ''
+	caption TEXT NOT NULL DEFAULT '',
+	media_group_id TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS link_channels (
@@ -122,9 +126,18 @@ CREATE INDEX IF NOT EXISTS idx_users_last_active ON users(last_active_at);
 		return err
 	}
 
-	if _, err := s.db.Exec(`ALTER TABLE channels ADD COLUMN requires_request INTEGER NOT NULL DEFAULT 0`); err != nil {
-		if !strings.Contains(strings.ToLower(err.Error()), "duplicate column name") {
-			return err
+	alters := []string{
+		`ALTER TABLE channels ADD COLUMN requires_request INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE links ADD COLUMN title TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE links ADD COLUMN max_opens INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE links ADD COLUMN expires_at DATETIME`,
+		`ALTER TABLE link_items ADD COLUMN media_group_id TEXT NOT NULL DEFAULT ''`,
+	}
+	for _, stmt := range alters {
+		if _, err := s.db.Exec(stmt); err != nil {
+			if !strings.Contains(strings.ToLower(err.Error()), "duplicate column name") {
+				return err
+			}
 		}
 	}
 

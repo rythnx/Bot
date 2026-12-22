@@ -11,9 +11,13 @@ const (
 	StepNone Step = iota
 
 	StepCreateCollect
+	StepCreateTitle
+	StepCreateCustomCode
 	StepCreateRestrict
 	StepCreateAutoDeleteChoice
 	StepCreateAutoDeleteMinutes
+	StepCreateMaxOpens
+	StepCreateExpiry
 	StepCreateChannelsMenu
 	StepCreateChannelsAddNew
 	StepCreateChannelsAddJoinType
@@ -31,19 +35,27 @@ const (
 	StepSettingsForceSubPrompt
 
 	StepEditLinkAutoDelete
+	StepEditLinkAddItems
+	StepEditLinkMaxOpens
+	StepEditLinkExpiry
 )
 
 type DraftItem struct {
-	MessageType string
-	FileID      string
-	Text        string
-	Caption     string
+	MessageType  string
+	FileID       string
+	Text         string
+	Caption      string
+	MediaGroupID string
 }
 
 type CreateLinkDraft struct {
 	Items                 []DraftItem
+	Title                 string
+	CustomCode            string
 	ProtectContent        bool
 	AutoDeleteMinutes     int
+	MaxOpens              int64
+	ExpiryHours           int
 	ChannelIDs            map[int64]bool
 	PendingChannelID      int64
 	PendingChannelTitle   string
@@ -65,6 +77,7 @@ type AdminSession struct {
 	PendingChannelInvite  string
 	PendingChannelRequest bool
 	EditingLinkCode       string
+	EditItems             []DraftItem
 	UpdatedAt             time.Time
 }
 

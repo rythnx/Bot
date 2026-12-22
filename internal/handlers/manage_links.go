@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"bot/internal/db"
 	"bot/internal/keyboards"
@@ -96,21 +97,39 @@ func (h *Handler) showLinkDetail(b *gotgbot.Bot, chatID int64, code string, page
 	if link.AutoDeleteMinutes > 0 {
 		autoDel = fmt.Sprintf("%d min", link.AutoDeleteMinutes)
 	}
+	maxOpens := "Unlimited"
+	if link.MaxOpens > 0 {
+		maxOpens = fmt.Sprintf("%d", link.MaxOpens)
+	}
+	expiry := "Never"
+	if link.ExpiresAt != nil {
+		expiry = link.ExpiresAt.Format("2006-01-02 15:04 UTC")
+	}
+	titleLine := ""
+	if link.Title != "" {
+		titleLine = fmt.Sprintf("🏷️ <b>Title:</b> <i>%s</i>\n", escapeHTML(link.Title))
+	}
 
 	shareURL := fmt.Sprintf("https://t.me/%s?start=%s", h.botUsername, link.Code)
 	text := fmt.Sprintf(
 		"🔗 <b>Link Details: %s</b>\n\n"+
+			"%s"+
 			"📋 <b>URL:</b> <code>%s</code>\n"+
-			"📊 <b>Status:</b> %s\n"+
+			"📊 <b>Status:</b> <i>%s</i>\n"+
 			"👁️ <b>Opens:</b> %d\n"+
+			"🔢 <b>Max Opens:</b> <i>%s</i>\n"+
+			"⏰ <b>Expires:</b> <i>%s</i>\n"+
 			"📦 <b>Items:</b> %d\n"+
-			"🔒 <b>Restricted:</b> %s\n"+
-			"⏳ <b>Auto-Delete:</b> %s\n"+
+			"🔒 <b>Restricted:</b> <i>%s</i>\n"+
+			"⏳ <b>Auto-Delete:</b> <i>%s</i>\n"+
 			"📢 <b>Force-Join Channels:</b> %d",
 		escapeHTML(link.Code),
+		titleLine,
 		escapeHTML(shareURL),
 		status,
 		link.Opens,
+		maxOpens,
+		expiry,
 		link.ItemCount,
 		restrict,
 		autoDel,
@@ -169,10 +188,65 @@ func (h *Handler) handleManageLinksCallback(b *gotgbot.Bot, ctx *ext.Context, da
 			return nil
 		}
 		_, _ = cq.Answer(b, &gotgbot.AnswerCallbackQueryOpts{Text: fmt.Sprintf("Sending %d preview item(s)...", len(items))})
-		for _, it := range items {
-			_, _ = sendLinkItem(b, chatID, it, false)
-		}
+		_, _ = sendLinkItems(b, chatID, items, false)
 		return nil
+
+	case "link_add_items":
+		if len(parts) < 2 {
+			return nil
+		}
+		code := parts[1]
+		h.state.Set(ctx.EffectiveUser.Id, &state.AdminSession{
+			Step:            state.StepEditLinkAddItems,
+			EditingLinkCode: code,
+		})
+		_, _ = cq.Answer(b, nil)
+		_, err := b.SendMessage(chatID,
+			fmt.Sprintf("➕ <b>Add Items to</b> <code>%s</code>\n<i>Send photos, videos, documents, audio, stickers, or text. Press <b>✅ Done</b> when finished.</i>", escapeHTML(code)),
+			&gotgbot.SendMessageOpts{
+				ParseMode:   "HTML",
+				ReplyMarkup: keyboards.CreateCollect(),
+			},
+		)
+		return err
+
+	case "link_edit_max":
+		if len(parts) < 2 {
+			return nil
+		}
+		code := parts[1]
+		h.state.Set(ctx.EffectiveUser.Id, &state.AdminSession{
+			Step:            state.StepEditLinkMaxOpens,
+			EditingLinkCode: code,
+		})
+		_, _ = cq.Answer(b, nil)
+		_, err := b.SendMessage(chatID,
+			fmt.Sprintf("🔢 <b>Edit Max Opens</b> for <code>%s</code>\n<i>Send the max unlocks limit (send <code>0</code> for unlimited):</i>", escapeHTML(code)),
+			&gotgbot.SendMessageOpts{
+				ParseMode:   "HTML",
+				ReplyMarkup: keyboards.CancelOnly(),
+			},
+		)
+		return err
+
+	case "link_edit_exp":
+		if len(parts) < 2 {
+			return nil
+		}
+		code := parts[1]
+		h.state.Set(ctx.EffectiveUser.Id, &state.AdminSession{
+			Step:            state.StepEditLinkExpiry,
+			EditingLinkCode: code,
+		})
+		_, _ = cq.Answer(b, nil)
+		_, err := b.SendMessage(chatID,
+			fmt.Sprintf("⏰ <b>Edit Expiry</b> for <code>%s</code>\n<i>Send expiry duration in <b>hours</b> from now (send <code>0</code> to remove expiry):</i>", escapeHTML(code)),
+			&gotgbot.SendMessageOpts{
+				ParseMode:   "HTML",
+				ReplyMarkup: keyboards.CancelOnly(),
+			},
+		)
+		return err
 
 	case "link_toggle_protect":
 		if len(parts) < 3 {
@@ -329,7 +403,136 @@ func (h *Handler) handleEditLinkAutoDeleteInput(b *gotgbot.Bot, ctx *ext.Context
 
 	h.state.Clear(ctx.EffectiveUser.Id)
 	_, err = b.SendMessage(ctx.EffectiveChat.Id,
-		fmt.Sprintf("✅ Updated auto-delete for <code>%s</code> to <b>%d</b> minutes.", escapeHTML(code), mins),
+		fmt.Sprintf("✅ <b>Updated</b>\n<i>Auto-delete for <code>%s</code> set to <b>%d</b> minutes.</i>", escapeHTML(code), mins),
+		&gotgbot.SendMessageOpts{
+			ParseMode:   "HTML",
+			ReplyMarkup: keyboards.AdminPanel(),
+		},
+	)
+	return err
+}
+
+func (h *Handler) handleEditLinkAddItemsInput(b *gotgbot.Bot, ctx *ext.Context, sess *state.AdminSession) error {
+	userID := ctx.EffectiveUser.Id
+	chatID := ctx.EffectiveChat.Id
+	msg := ctx.EffectiveMessage
+	text := strings.TrimSpace(msg.Text)
+
+	if text == keyboards.BtnDone {
+		if len(sess.EditItems) == 0 {
+			_, err := b.SendMessage(chatID, "⚠️ <b>No Items Added</b>\n<i>Send at least 1 item before pressing <b>✅ Done</b>, or tap <b>❌ Cancel</b>.</i>", &gotgbot.SendMessageOpts{
+				ParseMode: "HTML",
+			})
+			return err
+		}
+
+		items := make([]db.LinkItem, len(sess.EditItems))
+		for i, d := range sess.EditItems {
+			items[i] = db.LinkItem{
+				LinkCode:     sess.EditingLinkCode,
+				MessageType:  d.MessageType,
+				FileID:       d.FileID,
+				Text:         d.Text,
+				Caption:      d.Caption,
+				MediaGroupID: d.MediaGroupID,
+			}
+		}
+
+		if err := h.store.AppendLinkItems(h.ctx, sess.EditingLinkCode, items); err != nil {
+			h.log.Error("failed to append link items", "code", sess.EditingLinkCode, "error", err)
+			_, _ = b.SendMessage(chatID, "⚠️ <b>Error</b>\n<i>Failed to append items.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
+			return err
+		}
+
+		code := sess.EditingLinkCode
+		h.state.Clear(userID)
+		_, err := b.SendMessage(chatID,
+			fmt.Sprintf("✅ <b>Items Added</b>\n<i>Added <b>%d</b> new item(s) to <code>%s</code>.</i>", len(items), escapeHTML(code)),
+			&gotgbot.SendMessageOpts{
+				ParseMode:   "HTML",
+				ReplyMarkup: keyboards.AdminPanel(),
+			},
+		)
+		return err
+	}
+
+	item, ok := extractDraftItem(msg)
+	if !ok {
+		_, err := b.SendMessage(chatID, "⚠️ <b>Unsupported Message</b>\n<i>Send photos, videos, documents, audio, stickers, or text.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
+		return err
+	}
+
+	var count int
+	h.state.Update(userID, func(s *state.AdminSession) {
+		s.EditItems = append(s.EditItems, item)
+		count = len(s.EditItems)
+	})
+	_, err := b.SendMessage(chatID, fmt.Sprintf("✅ <b>Queued Item #%d</b> <i>(%s). Send more or press <b>✅ Done</b>.</i>", count, item.MessageType), &gotgbot.SendMessageOpts{
+		ParseMode: "HTML",
+	})
+	return err
+}
+
+func (h *Handler) handleEditLinkMaxOpensInput(b *gotgbot.Bot, ctx *ext.Context, sess *state.AdminSession) error {
+	maxOpens, err := strconv.ParseInt(strings.TrimSpace(ctx.EffectiveMessage.Text), 10, 64)
+	if err != nil || maxOpens < 0 {
+		_, err := b.SendMessage(ctx.EffectiveChat.Id,
+			"⚠️ <b>Invalid Input</b>\n<i>Please send <code>0</code> (unlimited) or a positive integer.</i>",
+			&gotgbot.SendMessageOpts{ParseMode: "HTML"},
+		)
+		return err
+	}
+
+	code := sess.EditingLinkCode
+	if err := h.store.UpdateLinkMaxOpens(h.ctx, code, maxOpens); err != nil {
+		_, _ = b.SendMessage(ctx.EffectiveChat.Id, "⚠️ <b>Error</b>\n<i>Failed to update max opens.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
+		return err
+	}
+
+	h.state.Clear(ctx.EffectiveUser.Id)
+	label := "Unlimited"
+	if maxOpens > 0 {
+		label = fmt.Sprintf("%d", maxOpens)
+	}
+	_, err = b.SendMessage(ctx.EffectiveChat.Id,
+		fmt.Sprintf("✅ <b>Updated</b>\n<i>Max unlocks for <code>%s</code> set to <b>%s</b>.</i>", escapeHTML(code), label),
+		&gotgbot.SendMessageOpts{
+			ParseMode:   "HTML",
+			ReplyMarkup: keyboards.AdminPanel(),
+		},
+	)
+	return err
+}
+
+func (h *Handler) handleEditLinkExpiryInput(b *gotgbot.Bot, ctx *ext.Context, sess *state.AdminSession) error {
+	hours, err := strconv.Atoi(strings.TrimSpace(ctx.EffectiveMessage.Text))
+	if err != nil || hours < 0 {
+		_, err := b.SendMessage(ctx.EffectiveChat.Id,
+			"⚠️ <b>Invalid Input</b>\n<i>Please send <code>0</code> (no expiry) or a positive integer in hours.</i>",
+			&gotgbot.SendMessageOpts{ParseMode: "HTML"},
+		)
+		return err
+	}
+
+	var exp *time.Time
+	if hours > 0 {
+		t := time.Now().UTC().Add(time.Duration(hours) * time.Hour)
+		exp = &t
+	}
+
+	code := sess.EditingLinkCode
+	if err := h.store.UpdateLinkExpiry(h.ctx, code, exp); err != nil {
+		_, _ = b.SendMessage(ctx.EffectiveChat.Id, "⚠️ <b>Error</b>\n<i>Failed to update expiry.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
+		return err
+	}
+
+	h.state.Clear(ctx.EffectiveUser.Id)
+	label := "Never"
+	if exp != nil {
+		label = fmt.Sprintf("%dh (%s UTC)", hours, exp.Format("2006-01-02 15:04"))
+	}
+	_, err = b.SendMessage(ctx.EffectiveChat.Id,
+		fmt.Sprintf("✅ <b>Updated</b>\n<i>Expiry for <code>%s</code> set to <b>%s</b>.</i>", escapeHTML(code), label),
 		&gotgbot.SendMessageOpts{
 			ParseMode:   "HTML",
 			ReplyMarkup: keyboards.AdminPanel(),

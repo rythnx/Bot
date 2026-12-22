@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"bot/internal/db"
 	"bot/internal/keyboards"
@@ -47,13 +48,13 @@ func (h *Handler) handleCreateWizardStep(b *gotgbot.Bot, ctx *ext.Context, sess 
 				return err
 			}
 			h.state.Update(userID, func(s *state.AdminSession) {
-				s.Step = state.StepCreateRestrict
+				s.Step = state.StepCreateTitle
 			})
 			_, err := b.SendMessage(chatID,
-				fmt.Sprintf("📦 Collected <b>%d</b> item(s).\n\nRestrict content? (If Yes, users cannot forward, copy, or save these messages)", len(sess.CreateDraft.Items)),
+				fmt.Sprintf("📦 Collected <b>%d</b> item(s).\n\n🏷️ <b>Link Title (Optional)</b>\n<i>Send a title/label for this link (e.g., Avengers Pack), or tap ⏭️ Skip:</i>", len(sess.CreateDraft.Items)),
 				&gotgbot.SendMessageOpts{
 					ParseMode:   "HTML",
-					ReplyMarkup: keyboards.YesNoCancel(),
+					ReplyMarkup: keyboards.SkipCancel(),
 				},
 			)
 			return err
@@ -76,6 +77,54 @@ func (h *Handler) handleCreateWizardStep(b *gotgbot.Bot, ctx *ext.Context, sess 
 		_, err := b.SendMessage(chatID, fmt.Sprintf("✅ Added item #%d (%s). Send more or press <b>✅ Done</b>.", count, item.MessageType), &gotgbot.SendMessageOpts{
 			ParseMode: "HTML",
 		})
+		return err
+
+	case state.StepCreateTitle:
+		title := ""
+		if text != keyboards.BtnSkip {
+			if text == "" {
+				_, err := b.SendMessage(chatID, "⚠️ <b>Invalid Title</b>\n<i>Send a text title or tap ⏭️ Skip.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
+				return err
+			}
+			title = text
+		}
+		h.state.Update(userID, func(s *state.AdminSession) {
+			s.CreateDraft.Title = title
+			s.Step = state.StepCreateCustomCode
+		})
+		_, err := b.SendMessage(chatID,
+			"🔗 <b>Custom Short Code (Optional)</b>\n<i>Send a custom code (3–32 chars: letters, numbers, _ or -), or tap ⏭️ Skip to auto-generate:</i>",
+			&gotgbot.SendMessageOpts{
+				ParseMode:   "HTML",
+				ReplyMarkup: keyboards.SkipCancel(),
+			},
+		)
+		return err
+
+	case state.StepCreateCustomCode:
+		customCode := ""
+		if text != keyboards.BtnSkip {
+			if !isValidCustomCode(text) {
+				_, err := b.SendMessage(chatID, "⚠️ <b>Invalid Code</b>\n<i>Use 3–32 characters (letters, numbers, _ or -), or tap ⏭️ Skip.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
+				return err
+			}
+			if _, err := h.store.GetLink(h.ctx, text); err != db.ErrNotFound {
+				_, err := b.SendMessage(chatID, "⚠️ <b>Code Already Taken</b>\n<i>That custom code is already in use. Try another or tap ⏭️ Skip.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
+				return err
+			}
+			customCode = text
+		}
+		h.state.Update(userID, func(s *state.AdminSession) {
+			s.CreateDraft.CustomCode = customCode
+			s.Step = state.StepCreateRestrict
+		})
+		_, err := b.SendMessage(chatID,
+			"🔒 <b>Restrict Content</b>\n<i>Restrict content? (If Yes, users cannot forward, copy, or save these messages)</i>",
+			&gotgbot.SendMessageOpts{
+				ParseMode:   "HTML",
+				ReplyMarkup: keyboards.YesNoCancel(),
+			},
+		)
 		return err
 
 	case state.StepCreateRestrict:
@@ -114,9 +163,9 @@ func (h *Handler) handleCreateWizardStep(b *gotgbot.Bot, ctx *ext.Context, sess 
 		case keyboards.BtnNo:
 			h.state.Update(userID, func(s *state.AdminSession) {
 				s.CreateDraft.AutoDeleteMinutes = 0
-				s.Step = state.StepCreateChannelsMenu
+				s.Step = state.StepCreateMaxOpens
 			})
-			return h.promptForceJoinStep(b, chatID)
+			return h.promptMaxOpensStep(b, chatID)
 		default:
 			_, err := b.SendMessage(chatID, "Please choose <b>✅ Yes</b> or <b>❌ No</b>.", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 			return err
@@ -125,11 +174,50 @@ func (h *Handler) handleCreateWizardStep(b *gotgbot.Bot, ctx *ext.Context, sess 
 	case state.StepCreateAutoDeleteMinutes:
 		mins, err := strconv.Atoi(text)
 		if err != nil || mins <= 0 {
-			_, err := b.SendMessage(chatID, "⚠️ Please send a valid positive integer (e.g., 15, 30, 60).", nil)
+			_, err := b.SendMessage(chatID, "⚠️ <b>Invalid Minutes</b>\n<i>Please send a valid positive integer (e.g., 15, 30, 60).</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 			return err
 		}
 		h.state.Update(userID, func(s *state.AdminSession) {
 			s.CreateDraft.AutoDeleteMinutes = mins
+			s.Step = state.StepCreateMaxOpens
+		})
+		return h.promptMaxOpensStep(b, chatID)
+
+	case state.StepCreateMaxOpens:
+		var maxOpens int64
+		if text != keyboards.BtnSkip {
+			n, err := strconv.ParseInt(text, 10, 64)
+			if err != nil || n <= 0 {
+				_, err := b.SendMessage(chatID, "⚠️ <b>Invalid Number</b>\n<i>Send a positive integer (e.g., 50), or tap ⏭️ Skip for unlimited.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
+				return err
+			}
+			maxOpens = n
+		}
+		h.state.Update(userID, func(s *state.AdminSession) {
+			s.CreateDraft.MaxOpens = maxOpens
+			s.Step = state.StepCreateExpiry
+		})
+		_, err := b.SendMessage(chatID,
+			"⏰ <b>Link Expiry (Optional)</b>\n<i>Send expiry duration in <b>hours</b> (e.g., 24, 72), or tap ⏭️ Skip for no expiry:</i>",
+			&gotgbot.SendMessageOpts{
+				ParseMode:   "HTML",
+				ReplyMarkup: keyboards.SkipCancel(),
+			},
+		)
+		return err
+
+	case state.StepCreateExpiry:
+		var expHours int
+		if text != keyboards.BtnSkip {
+			hNum, err := strconv.Atoi(text)
+			if err != nil || hNum <= 0 {
+				_, err := b.SendMessage(chatID, "⚠️ <b>Invalid Hours</b>\n<i>Send a positive integer in hours (e.g., 24), or tap ⏭️ Skip.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
+				return err
+			}
+			expHours = hNum
+		}
+		h.state.Update(userID, func(s *state.AdminSession) {
+			s.CreateDraft.ExpiryHours = expHours
 			s.Step = state.StepCreateChannelsMenu
 		})
 		return h.promptForceJoinStep(b, chatID)
@@ -322,6 +410,17 @@ func (h *Handler) saveWizardChannelAndContinue(b *gotgbot.Bot, chatID, userID, c
 	return err
 }
 
+func (h *Handler) promptMaxOpensStep(b *gotgbot.Bot, chatID int64) error {
+	_, err := b.SendMessage(chatID,
+		"🔢 <b>Max Unlocks Limit (Optional)</b>\n<i>Send the maximum number of unlocks allowed (e.g., 50), or tap ⏭️ Skip for unlimited:</i>",
+		&gotgbot.SendMessageOpts{
+			ParseMode:   "HTML",
+			ReplyMarkup: keyboards.SkipCancel(),
+		},
+	)
+	return err
+}
+
 func (h *Handler) promptForceJoinStep(b *gotgbot.Bot, chatID int64) error {
 	_, err := b.SendMessage(chatID,
 		"📢 <b>Force-Join Setup</b>\n<i>Do you want to force users to join channels before unlocking this link?</i>",
@@ -415,15 +514,17 @@ func (h *Handler) finalizeCreateLink(b *gotgbot.Bot, chatID, userID int64) error
 		return err
 	}
 
-	var code string
-	for i := 0; i < 5; i++ {
-		c, err := generateShortCode(8)
-		if err != nil {
-			return err
-		}
-		if _, err := h.store.GetLink(h.ctx, c); err == db.ErrNotFound {
-			code = c
-			break
+	code := sess.CreateDraft.CustomCode
+	if code == "" {
+		for i := 0; i < 5; i++ {
+			c, err := generateShortCode(8)
+			if err != nil {
+				return err
+			}
+			if _, err := h.store.GetLink(h.ctx, c); err == db.ErrNotFound {
+				code = c
+				break
+			}
 		}
 	}
 	if code == "" {
@@ -433,12 +534,13 @@ func (h *Handler) finalizeCreateLink(b *gotgbot.Bot, chatID, userID int64) error
 	items := make([]db.LinkItem, len(sess.CreateDraft.Items))
 	for i, d := range sess.CreateDraft.Items {
 		items[i] = db.LinkItem{
-			LinkCode:    code,
-			Position:    i,
-			MessageType: d.MessageType,
-			FileID:      d.FileID,
-			Text:        d.Text,
-			Caption:     d.Caption,
+			LinkCode:     code,
+			Position:     i,
+			MessageType:  d.MessageType,
+			FileID:       d.FileID,
+			Text:         d.Text,
+			Caption:      d.Caption,
+			MediaGroupID: d.MediaGroupID,
 		}
 	}
 
@@ -449,17 +551,27 @@ func (h *Handler) finalizeCreateLink(b *gotgbot.Bot, chatID, userID int64) error
 		}
 	}
 
+	var expiresAt *time.Time
+	if sess.CreateDraft.ExpiryHours > 0 {
+		t := time.Now().UTC().Add(time.Duration(sess.CreateDraft.ExpiryHours) * time.Hour)
+		expiresAt = &t
+	}
+
 	link := db.Link{
 		Code:              code,
+		Title:             sess.CreateDraft.Title,
 		ProtectContent:    sess.CreateDraft.ProtectContent,
 		AutoDeleteMinutes: sess.CreateDraft.AutoDeleteMinutes,
+		MaxOpens:          sess.CreateDraft.MaxOpens,
+		ExpiresAt:         expiresAt,
 		CreatedBy:         userID,
 		IsActive:          true,
 	}
 
 	if err := h.store.CreateLink(h.ctx, link, items, channelIDs); err != nil {
 		h.log.Error("failed to save link", "error", err)
-		_, _ = b.SendMessage(chatID, "⚠️ Failed to save link to database.", &gotgbot.SendMessageOpts{
+		_, _ = b.SendMessage(chatID, "⚠️ <b>Error</b>\n<i>Failed to save link to database.</i>", &gotgbot.SendMessageOpts{
+			ParseMode:   "HTML",
 			ReplyMarkup: keyboards.AdminHome(),
 		})
 		h.state.Clear(userID)
@@ -476,19 +588,37 @@ func (h *Handler) finalizeCreateLink(b *gotgbot.Bot, chatID, userID int64) error
 	if link.AutoDeleteMinutes > 0 {
 		autoDelText = fmt.Sprintf("%d min", link.AutoDeleteMinutes)
 	}
+	maxOpensText := "Unlimited"
+	if link.MaxOpens > 0 {
+		maxOpensText = fmt.Sprintf("%d", link.MaxOpens)
+	}
+	expiryText := "Never"
+	if link.ExpiresAt != nil {
+		expiryText = fmt.Sprintf("%dh (%s UTC)", sess.CreateDraft.ExpiryHours, link.ExpiresAt.Format("2006-01-02 15:04"))
+	}
+	titleLine := ""
+	if link.Title != "" {
+		titleLine = fmt.Sprintf("🏷️ <b>Title:</b> <i>%s</i>\n", escapeHTML(link.Title))
+	}
 
 	shareURL := fmt.Sprintf("https://t.me/%s?start=%s", h.botUsername, code)
 	summary := fmt.Sprintf(
 		"🎉 <b>Link Created Successfully!</b>\n\n"+
+			"%s"+
 			"🔗 <b>Share URL:</b>\n<code>%s</code>\n\n"+
 			"📦 <b>Items:</b> %d\n"+
-			"🔒 <b>Restricted:</b> %s\n"+
-			"⏳ <b>Auto-Delete:</b> %s\n"+
+			"🔒 <b>Restricted:</b> <i>%s</i>\n"+
+			"⏳ <b>Auto-Delete:</b> <i>%s</i>\n"+
+			"🔢 <b>Max Unlocks:</b> <i>%s</i>\n"+
+			"⏰ <b>Expires:</b> <i>%s</i>\n"+
 			"📢 <b>Force-Join Channels:</b> %d",
+		titleLine,
 		escapeHTML(shareURL),
 		len(items),
 		restrictText,
 		autoDelText,
+		maxOpensText,
+		expiryText,
 		len(channelIDs),
 	)
 

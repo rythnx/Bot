@@ -49,27 +49,44 @@ func TestStoreLifecycle(t *testing.T) {
 		t.Fatalf("expected join request to exist, got %v err=%v", hasReq, err)
 	}
 
+	exp := time.Now().UTC().Add(24 * time.Hour)
 	link := Link{
 		Code:              "AbCd1234",
+		Title:             "Test Pack",
 		ProtectContent:    true,
 		AutoDeleteMinutes: 15,
+		MaxOpens:          50,
+		ExpiresAt:         &exp,
 		CreatedBy:         1001,
 		IsActive:          true,
 	}
 	items := []LinkItem{
 		{Position: 0, MessageType: "text", Text: "hello"},
-		{Position: 1, MessageType: "photo", FileID: "file123", Caption: "pic"},
+		{Position: 1, MessageType: "photo", FileID: "file123", Caption: "pic", MediaGroupID: "grp1"},
 	}
 	if err := store.CreateLink(ctx, link, items, []int64{-100999}); err != nil {
 		t.Fatalf("CreateLink failed: %v", err)
+	}
+
+	if err := store.AppendLinkItems(ctx, "AbCd1234", []LinkItem{
+		{MessageType: "photo", FileID: "file456", MediaGroupID: "grp1"},
+	}); err != nil {
+		t.Fatalf("AppendLinkItems failed: %v", err)
 	}
 
 	got, err := store.GetLink(ctx, "AbCd1234")
 	if err != nil {
 		t.Fatalf("GetLink failed: %v", err)
 	}
-	if !got.ProtectContent || got.AutoDeleteMinutes != 15 || got.ItemCount != 2 {
+	if got.Title != "Test Pack" || !got.ProtectContent || got.AutoDeleteMinutes != 15 || got.MaxOpens != 50 || got.ExpiresAt == nil || got.ItemCount != 3 {
 		t.Fatalf("unexpected link fields: %+v", got)
+	}
+
+	if err := store.UpdateLinkMaxOpens(ctx, "AbCd1234", 100); err != nil {
+		t.Fatalf("UpdateLinkMaxOpens failed: %v", err)
+	}
+	if err := store.UpdateLinkExpiry(ctx, "AbCd1234", nil); err != nil {
+		t.Fatalf("UpdateLinkExpiry failed: %v", err)
 	}
 
 	chs, err := store.GetLinkChannels(ctx, "AbCd1234")

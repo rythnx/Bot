@@ -219,9 +219,13 @@ func (h *Handler) handlePrivateMessage(b *gotgbot.Bot, ctx *ext.Context) error {
 func (h *Handler) routeAdminSession(b *gotgbot.Bot, ctx *ext.Context, sess *state.AdminSession) error {
 	switch sess.Step {
 	case state.StepCreateCollect,
+		state.StepCreateTitle,
+		state.StepCreateCustomCode,
 		state.StepCreateRestrict,
 		state.StepCreateAutoDeleteChoice,
 		state.StepCreateAutoDeleteMinutes,
+		state.StepCreateMaxOpens,
+		state.StepCreateExpiry,
 		state.StepCreateChannelsMenu,
 		state.StepCreateChannelsAddNew,
 		state.StepCreateChannelsAddJoinType,
@@ -251,6 +255,15 @@ func (h *Handler) routeAdminSession(b *gotgbot.Bot, ctx *ext.Context, sess *stat
 
 	case state.StepEditLinkAutoDelete:
 		return h.handleEditLinkAutoDeleteInput(b, ctx, sess)
+
+	case state.StepEditLinkAddItems:
+		return h.handleEditLinkAddItemsInput(b, ctx, sess)
+
+	case state.StepEditLinkMaxOpens:
+		return h.handleEditLinkMaxOpensInput(b, ctx, sess)
+
+	case state.StepEditLinkExpiry:
+		return h.handleEditLinkExpiryInput(b, ctx, sess)
 
 	default:
 		h.state.Clear(ctx.EffectiveUser.Id)
@@ -289,8 +302,11 @@ func (h *Handler) handleCallback(b *gotgbot.Bot, ctx *ext.Context) error {
 	case strings.HasPrefix(data, "links_page:"),
 		strings.HasPrefix(data, "link_view:"),
 		strings.HasPrefix(data, "link_preview:"),
+		strings.HasPrefix(data, "link_add_items:"),
 		strings.HasPrefix(data, "link_toggle_protect:"),
 		strings.HasPrefix(data, "link_edit_del:"),
+		strings.HasPrefix(data, "link_edit_max:"),
+		strings.HasPrefix(data, "link_edit_exp:"),
 		strings.HasPrefix(data, "link_edit_ch:"),
 		strings.HasPrefix(data, "link_ch_toggle:"),
 		strings.HasPrefix(data, "link_toggle_active:"),

@@ -22,6 +22,7 @@ const (
 	BtnBackToHome    = "🔙 Back to Home"
 	BtnDone          = "✅ Done"
 	BtnCancel        = "❌ Cancel"
+	BtnSkip          = "⏭️ Skip"
 	BtnYes           = "✅ Yes"
 	BtnNo            = "❌ No"
 	BtnUseSavedCh    = "📢 Use Saved Channels"
@@ -103,6 +104,15 @@ func CancelOnly() gotgbot.ReplyMarkup {
 	return &gotgbot.ReplyKeyboardMarkup{
 		Keyboard: [][]gotgbot.KeyboardButton{
 			{{Text: BtnCancel}},
+		},
+		ResizeKeyboard: true,
+	}
+}
+
+func SkipCancel() gotgbot.ReplyMarkup {
+	return &gotgbot.ReplyKeyboardMarkup{
+		Keyboard: [][]gotgbot.KeyboardButton{
+			{{Text: BtnSkip}, {Text: BtnCancel}},
 		},
 		ResizeKeyboard: true,
 	}
@@ -191,7 +201,11 @@ func ManageLinksList(links []db.Link, page, totalPages int) gotgbot.InlineKeyboa
 		if l.AutoDeleteMinutes > 0 {
 			timer = fmt.Sprintf(" ⏳%dm", l.AutoDeleteMinutes)
 		}
-		label := fmt.Sprintf("%s %s (%d items | %d opens%s%s)", status, l.Code, l.ItemCount, l.Opens, restrict, timer)
+		name := l.Code
+		if l.Title != "" {
+			name = fmt.Sprintf("%s (%s)", l.Title, l.Code)
+		}
+		label := fmt.Sprintf("%s %s (%d items | %d opens%s%s)", status, name, l.ItemCount, l.Opens, restrict, timer)
 		rows = append(rows, []gotgbot.InlineKeyboardButton{
 			{Text: label, CallbackData: fmt.Sprintf("link_view:%s:%d", l.Code, page)},
 		})
@@ -229,15 +243,28 @@ func LinkDetail(link *db.Link, page int) gotgbot.InlineKeyboardMarkup {
 	if link.AutoDeleteMinutes > 0 {
 		delLabel = fmt.Sprintf("⏳ Auto-Delete: %dm", link.AutoDeleteMinutes)
 	}
+	maxLabel := "🔢 Max Opens: ∞"
+	if link.MaxOpens > 0 {
+		maxLabel = fmt.Sprintf("🔢 Max Opens: %d", link.MaxOpens)
+	}
+	expLabel := "⏰ Expiry: None"
+	if link.ExpiresAt != nil {
+		expLabel = "⏰ Expiry: Set"
+	}
 
 	return gotgbot.InlineKeyboardMarkup{
 		InlineKeyboard: [][]gotgbot.InlineKeyboardButton{
 			{
 				{Text: "👁️ Preview Items", CallbackData: fmt.Sprintf("link_preview:%s", link.Code)},
+				{Text: "➕ Add More Items", CallbackData: fmt.Sprintf("link_add_items:%s:%d", link.Code, page)},
 			},
 			{
 				{Text: protectLabel, CallbackData: fmt.Sprintf("link_toggle_protect:%s:%d", link.Code, page)},
 				{Text: delLabel, CallbackData: fmt.Sprintf("link_edit_del:%s:%d", link.Code, page)},
+			},
+			{
+				{Text: maxLabel, CallbackData: fmt.Sprintf("link_edit_max:%s:%d", link.Code, page)},
+				{Text: expLabel, CallbackData: fmt.Sprintf("link_edit_exp:%s:%d", link.Code, page)},
 			},
 			{
 				{Text: "📢 Edit Force-Join Channels", CallbackData: fmt.Sprintf("link_edit_ch:%s:%d", link.Code, page)},

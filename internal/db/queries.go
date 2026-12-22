@@ -198,16 +198,21 @@ func (s *Store) CreateLink(ctx context.Context, link Link, items []LinkItem, cha
 		active = 1
 	}
 
+	var exp any
+	if link.ExpiresAt != nil {
+		exp = link.ExpiresAt.UTC()
+	}
+
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO links (code, protect_content, auto_delete_minutes, created_by, is_active)
-		VALUES (?, ?, ?, ?, ?)
-	`, link.Code, protect, link.AutoDeleteMinutes, link.CreatedBy, active); err != nil {
+		INSERT INTO links (code, title, protect_content, auto_delete_minutes, max_opens, expires_at, created_by, is_active)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`, link.Code, link.Title, protect, link.AutoDeleteMinutes, link.MaxOpens, exp, link.CreatedBy, active); err != nil {
 		return err
 	}
 
 	itemStmt, err := tx.PrepareContext(ctx, `
-		INSERT INTO link_items (link_code, position, message_type, file_id, text, caption)
-		VALUES (?, ?, ?, ?, ?, ?)
+		INSERT INTO link_items (link_code, position, message_type, file_id, text, caption, media_group_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
 	`)
 	if err != nil {
 		return err
@@ -215,7 +220,7 @@ func (s *Store) CreateLink(ctx context.Context, link Link, items []LinkItem, cha
 	defer itemStmt.Close()
 
 	for i, it := range items {
-		if _, err := itemStmt.ExecContext(ctx, link.Code, i, it.MessageType, it.FileID, it.Text, it.Caption); err != nil {
+		if _, err := itemStmt.ExecContext(ctx, link.Code, i, it.MessageType, it.FileID, it.Text, it.Caption, it.MediaGroupID); err != nil {
 			return err
 		}
 	}
@@ -237,15 +242,48 @@ func (s *Store) CreateLink(ctx context.Context, link Link, items []LinkItem, cha
 	return tx.Commit()
 }
 
+func (s *Store) AppendLinkItems(ctx context.Context, code string, items []LinkItem) error {
+	if len(items) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var nextPos int
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(position), -1) + 1 FROM link_items WHERE link_code = ?`, code).Scan(&nextPos); err != nil {
+		return err
+	}
+
+	stmt, err := tx.PrepareContext(ctx, `
+		INSERT INTO link_items (link_code, position, message_type, file_id, text, caption, media_group_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+	`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	for i, it := range items {
+		if _, err := stmt.ExecContext(ctx, code, nextPos+i, it.MessageType, it.FileID, it.Text, it.Caption, it.MediaGroupID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (s *Store) GetLink(ctx context.Context, code string) (*Link, error) {
 	var l Link
 	var protect, active int
+	var exp sql.NullTime
 	err := s.db.QueryRowContext(ctx, `
-		SELECT l.code, l.protect_content, l.auto_delete_minutes, l.created_by, l.created_at, l.is_active, l.opens,
+		SELECT l.code, l.title, l.protect_content, l.auto_delete_minutes, l.max_opens, l.expires_at, l.created_by, l.created_at, l.is_active, l.opens,
 		       (SELECT COUNT(*) FROM link_items li WHERE li.link_code = l.code)
 		FROM links l
 		WHERE l.code = ?
-	`, code).Scan(&l.Code, &protect, &l.AutoDeleteMinutes, &l.CreatedBy, &l.CreatedAt, &active, &l.Opens, &l.ItemCount)
+	`, code).Scan(&l.Code, &l.Title, &protect, &l.AutoDeleteMinutes, &l.MaxOpens, &exp, &l.CreatedBy, &l.CreatedAt, &active, &l.Opens, &l.ItemCount)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -254,12 +292,16 @@ func (s *Store) GetLink(ctx context.Context, code string) (*Link, error) {
 	}
 	l.ProtectContent = protect == 1
 	l.IsActive = active == 1
+	if exp.Valid {
+		t := exp.Time
+		l.ExpiresAt = &t
+	}
 	return &l, nil
 }
 
 func (s *Store) GetLinkItems(ctx context.Context, code string) ([]LinkItem, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, link_code, position, message_type, file_id, text, caption
+		SELECT id, link_code, position, message_type, file_id, text, caption, media_group_id
 		FROM link_items
 		WHERE link_code = ?
 		ORDER BY position ASC
@@ -272,7 +314,7 @@ func (s *Store) GetLinkItems(ctx context.Context, code string) ([]LinkItem, erro
 	var items []LinkItem
 	for rows.Next() {
 		var it LinkItem
-		if err := rows.Scan(&it.ID, &it.LinkCode, &it.Position, &it.MessageType, &it.FileID, &it.Text, &it.Caption); err != nil {
+		if err := rows.Scan(&it.ID, &it.LinkCode, &it.Position, &it.MessageType, &it.FileID, &it.Text, &it.Caption, &it.MediaGroupID); err != nil {
 			return nil, err
 		}
 		items = append(items, it)
@@ -335,7 +377,7 @@ func (s *Store) ListLinks(ctx context.Context, limit, offset int) ([]Link, int, 
 	}
 
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT l.code, l.protect_content, l.auto_delete_minutes, l.created_by, l.created_at, l.is_active, l.opens,
+		SELECT l.code, l.title, l.protect_content, l.auto_delete_minutes, l.max_opens, l.expires_at, l.created_by, l.created_at, l.is_active, l.opens,
 		       (SELECT COUNT(*) FROM link_items li WHERE li.link_code = l.code)
 		FROM links l
 		ORDER BY l.created_at DESC
@@ -350,14 +392,33 @@ func (s *Store) ListLinks(ctx context.Context, limit, offset int) ([]Link, int, 
 	for rows.Next() {
 		var l Link
 		var protect, active int
-		if err := rows.Scan(&l.Code, &protect, &l.AutoDeleteMinutes, &l.CreatedBy, &l.CreatedAt, &active, &l.Opens, &l.ItemCount); err != nil {
+		var exp sql.NullTime
+		if err := rows.Scan(&l.Code, &l.Title, &protect, &l.AutoDeleteMinutes, &l.MaxOpens, &exp, &l.CreatedBy, &l.CreatedAt, &active, &l.Opens, &l.ItemCount); err != nil {
 			return nil, 0, err
 		}
 		l.ProtectContent = protect == 1
 		l.IsActive = active == 1
+		if exp.Valid {
+			t := exp.Time
+			l.ExpiresAt = &t
+		}
 		links = append(links, l)
 	}
 	return links, total, rows.Err()
+}
+
+func (s *Store) UpdateLinkMaxOpens(ctx context.Context, code string, maxOpens int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE links SET max_opens = ? WHERE code = ?`, maxOpens, code)
+	return err
+}
+
+func (s *Store) UpdateLinkExpiry(ctx context.Context, code string, expiresAt *time.Time) error {
+	var exp any
+	if expiresAt != nil {
+		exp = expiresAt.UTC()
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE links SET expires_at = ? WHERE code = ?`, exp, code)
+	return err
 }
 
 func (s *Store) IncrementLinkOpens(ctx context.Context, code string) error {

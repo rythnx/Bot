@@ -29,8 +29,11 @@ type Channel struct {
 
 type Link struct {
 	Code              string
+	Title             string
 	ProtectContent    bool
 	AutoDeleteMinutes int
+	MaxOpens          int64
+	ExpiresAt         *time.Time
 	CreatedBy         int64
 	CreatedAt         time.Time
 	IsActive          bool
@@ -39,13 +42,14 @@ type Link struct {
 }
 
 type LinkItem struct {
-	ID          int64
-	LinkCode    string
-	Position    int
-	MessageType string
-	FileID      string
-	Text        string
-	Caption     string
+	ID           int64
+	LinkCode     string
+	Position     int
+	MessageType  string
+	FileID       string
+	Text         string
+	Caption      string
+	MediaGroupID string
 }
 
 type ScheduledDeletion struct {

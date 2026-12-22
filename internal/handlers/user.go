@@ -67,6 +67,14 @@ func (h *Handler) handleDeepLink(b *gotgbot.Bot, ctx *ext.Context, code string) 
 		_, _ = b.SendMessage(chatID, "⚠️ <b>Error</b>\n<i>Something went wrong. Please try again later.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
 		return err
 	}
+	if link.ExpiresAt != nil && time.Now().UTC().After(*link.ExpiresAt) {
+		_, err := b.SendMessage(chatID, "⏰ <b>Link Expired</b>\n<i>This link has expired.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
+		return err
+	}
+	if link.MaxOpens > 0 && link.Opens >= link.MaxOpens {
+		_, err := b.SendMessage(chatID, "🚫 <b>Limit Reached</b>\n<i>This link has reached its maximum unlock limit.</i>", &gotgbot.SendMessageOpts{ParseMode: "HTML"})
+		return err
+	}
 
 	missing, err := h.getMissingChannels(b, userID, code)
 	if err != nil {
@@ -115,6 +123,20 @@ func (h *Handler) handleVerifyCallback(b *gotgbot.Bot, ctx *ext.Context, code st
 		h.log.Error("verify callback get link error", "code", code, "error", err)
 		_, _ = cq.Answer(b, &gotgbot.AnswerCallbackQueryOpts{
 			Text:      "⚠️ Error verifying link.",
+			ShowAlert: true,
+		})
+		return nil
+	}
+	if link.ExpiresAt != nil && time.Now().UTC().After(*link.ExpiresAt) {
+		_, _ = cq.Answer(b, &gotgbot.AnswerCallbackQueryOpts{
+			Text:      "⏰ This link has expired.",
+			ShowAlert: true,
+		})
+		return nil
+	}
+	if link.MaxOpens > 0 && link.Opens >= link.MaxOpens {
+		_, _ = cq.Answer(b, &gotgbot.AnswerCallbackQueryOpts{
+			Text:      "🚫 This link has reached its maximum unlock limit.",
 			ShowAlert: true,
 		})
 		return nil
@@ -207,14 +229,9 @@ func (h *Handler) deliverLink(b *gotgbot.Bot, chatID int64, link *db.Link) error
 		h.log.Warn("failed to increment link opens", "code", link.Code, "error", err)
 	}
 
-	sentIDs := make([]int64, 0, len(items)+1)
-	for _, item := range items {
-		msgID, err := sendLinkItem(b, chatID, item, link.ProtectContent)
-		if err != nil {
-			h.log.Error("failed to send link item", "code", link.Code, "item_id", item.ID, "error", err)
-			continue
-		}
-		sentIDs = append(sentIDs, msgID)
+	sentIDs, err := sendLinkItems(b, chatID, items, link.ProtectContent)
+	if err != nil {
+		h.log.Error("failed to send some link items", "code", link.Code, "error", err)
 	}
 
 	if link.AutoDeleteMinutes > 0 && len(sentIDs) > 0 {
