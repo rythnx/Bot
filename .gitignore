@@ -1,0 +1,8 @@
+.env
+/bot
+bot.db
+bot.db-shm
+bot.db-wal
+*.db
+*.db-shm
+*.db-wal
